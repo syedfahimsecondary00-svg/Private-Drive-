@@ -1,0 +1,136 @@
+name: Build Vault APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unzip project files
+        run: |
+          if [ -f "My-Private-Vault-GitHub.zip" ]; then
+            unzip -o My-Private-Vault-GitHub.zip
+          else
+            echo "Error: My-Private-Vault-GitHub.zip not found!"
+            exit 1
+          fi
+
+      - name: Set app name to Vault
+        run: |
+          python3 - << 'PY'
+          import json
+          with open("capacitor.config.json", "r", encoding="utf-8") as f:
+              cfg = json.load(f)
+          cfg["appName"] = "Vault"
+          with open("capacitor.config.json", "w", encoding="utf-8") as f:
+              json.dump(cfg, f, indent=2)
+          print("Updated appName to Vault")
+          PY
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install dependencies and add Android
+        run: |
+          npm install
+          npx cap add android
+
+      - name: Set Android launcher name to Vault
+        run: |
+          python3 - << 'PY'
+          import re
+          p = "android/app/src/main/res/values/strings.xml"
+          s = open(p, encoding="utf-8").read()
+          s = re.sub(r'<string name="app_name">.*?</string>', '<string name="app_name">Vault</string>', s)
+          s = re.sub(r'<string name="title_activity_main">.*?</string>', '<string name="title_activity_main">Vault</string>', s)
+          open(p, "w", encoding="utf-8").write(s)
+          print(s)
+          PY
+
+      - name: Generate Android app icons
+        run: |
+          python3 -m pip install --break-system-packages pillow || pip install pillow
+          python3 - << 'PY'
+          import os, shutil
+          from PIL import Image, ImageDraw
+
+          src = "resources/icon.png"
+          if not os.path.exists(src):
+              print("No resources/icon.png found, skipping icon generation")
+              raise SystemExit(0)
+
+          img = Image.open(src).convert("RGBA")
+          sizes = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192,
+          }
+          fg_sizes = {
+              "mipmap-mdpi": 108,
+              "mipmap-hdpi": 162,
+              "mipmap-xhdpi": 216,
+              "mipmap-xxhdpi": 324,
+              "mipmap-xxxhdpi": 432,
+          }
+
+          res_dir = "android/app/src/main/res"
+          for folder, sz in sizes.items():
+              out_dir = os.path.join(res_dir, folder)
+              os.makedirs(out_dir, exist_ok=True)
+              resized = img.resize((sz, sz), Image.LANCZOS)
+              resized.save(os.path.join(out_dir, "ic_launcher.png"))
+
+              # Round icon
+              mask = Image.new("L", (sz, sz), 0)
+              ImageDraw.Draw(mask).ellipse((0, 0, sz - 1, sz - 1), fill=255)
+              round_img = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
+              round_img.paste(resized, (0, 0), mask)
+              round_img.save(os.path.join(out_dir, "ic_launcher_round.png"))
+
+              # Adaptive foreground (with safe padding)
+              fsz = fg_sizes[folder]
+              inner = int(fsz * 0.68)
+              canvas = Image.new("RGBA", (fsz, fsz), (0, 0, 0, 255))
+              icon_fg = img.resize((inner, inner), Image.LANCZOS)
+              pos = ((fsz - inner) // 2, (fsz - inner) // 2)
+              canvas.paste(icon_fg, pos, icon_fg)
+              canvas.save(os.path.join(out_dir, "ic_launcher_foreground.png"))
+
+          # Set adaptive icon background color to black
+          bg_xml = os.path.join(res_dir, "values", "ic_launcher_background.xml")
+          with open(bg_xml, "w", encoding="utf-8") as f:
+              f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#000000</color>\n</resources>\n')
+          print("Generated all Android launcher icons successfully")
+          PY
+
+      - name: Sync Capacitor
+        run: npx cap sync android
+
+      - name: Build Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload Vault APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vault-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
